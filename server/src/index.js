@@ -1,0 +1,194 @@
+import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import crypto from "node:crypto";
+import { readStore, writeStore } from "./store.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(here, "../../.env") });
+const app = express();
+app.use(helmet());
+app.use(cors({ origin: process.env.CLIENT_ORIGIN || "http://localhost:5173" }));
+app.use(express.json({ limit: "1mb" }));
+app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }));
+
+let voySession = null;
+const id = () => crypto.randomUUID();
+const str = v => String(v ?? "").trim();
+const num = v => Number.isFinite(Number(v)) ? Number(v) : 0;
+const fail = (res, e, status = 500) => res.status(status).json({ error: e?.message || String(e) });
+
+async function voyFetch(url) {
+  if (!voySession?.access) throw new Error("Inicia sesión en Voypati primero.");
+  const r = await fetch(url, { headers: { accept: "application/json", Authorization: `Bearer ${voySession.access}` } });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.message || `Voypati respondió ${r.status}`);
+  return data;
+}
+function rowsOf(data) {
+  if (Array.isArray(data)) return data;
+  for (const k of ["results", "items", "products", "orders"]) if (Array.isArray(data?.[k])) return data[k];
+  if (data?.data && data.data !== data) return rowsOf(data.data);
+  if (data?.result && data.result !== data) return rowsOf(data.result);
+  return [];
+}
+function proxyUrl(base, target, params = {}) {
+  const u = new URL(base); u.searchParams.set("target", target);
+  for (const [k, v] of Object.entries(params)) if (v != null) u.searchParams.set(k, String(v));
+  return u.toString();
+}
+const norm = s => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+function calcCommission(order, products) {
+  const lines = ["items", "order_items", "products", "details", "lines", "order_details"].map(k => order?.[k]).find(Array.isArray) || [];
+  if (!lines.length) return { commission: null, commissionStatus: "Pendiente: detalle de productos no disponible", commissionItems: [] };
+  let total = 0, found = 0;
+  const commissionItems = lines.map(line => {
+    const nested = line.product && typeof line.product === "object" ? line.product : {};
+    const pid = line.product_id ?? line.productId ?? line.provider_variant_id ?? nested.id ?? line.id_product;
+    const name = line.product_name ?? line.name ?? line.title ?? nested.name ?? nested.title;
+    const p = products.find(x => pid != null && (String(x.id) === String(pid) || String(x.provider_variant_id) === String(pid)))
+      || products.find(x => name && norm(x.name) === norm(name));
+    const quantity = Math.max(1, num(line.quantity ?? line.qty ?? line.amount_units ?? 1));
+    const per = p?.commission == null || p.commission === "" ? null : num(p.commission);
+    if (per !== null) { total += per * quantity; found++; }
+    return { name: name || p?.name || "Producto sin identificar", sku: line.sku || p?.sku || "", quantity,
+      commissionPerUnit: per, commissionTotal: per === null ? null : per * quantity, matched: per !== null };
+  });
+  return { commission: found === lines.length ? total : null,
+    commissionStatus: found === lines.length ? "Calculada por producto" : `Pendiente: ${found} de ${lines.length} productos identificados`,
+    commissionItems };
+}
+async function fetchProducts(url) {
+  const first = new URL(url), size = Math.max(1, Number(first.searchParams.get("page_size") || 100));
+  let page = Math.max(1, Number(first.searchParams.get("page") || 1)), all = [];
+  for (let i = 0; i < 200; i++, page++) {
+    const u = new URL(first); u.searchParams.set("page", String(page));
+    const data = await voyFetch(u.toString()), rows = rowsOf(data); all.push(...rows);
+    const count = Number(data?.count ?? data?.pagination?.count ?? data?.meta?.count);
+    if (!rows.length || rows.length < size || (count > 0 && all.length >= count)) break;
+  }
+  return all;
+}
+async function fetchOrders(url) {
+  const first = new URL(url); let current = url, all = [], seen = new Set(), pages = 0, complete = false;
+  for (; pages < 200; pages++) {
+    const data = await voyFetch(current), rows = rowsOf(data); all.push(...rows);
+    const cursor = data?.next_cursor ?? data?.nextCursor ?? data?.pagination?.next_cursor ?? data?.pagination?.nextCursor ?? data?.meta?.next_cursor ?? data?.cursor_next ?? data?.next;
+    const state = data?.cursor ?? data?.pagination?.cursor ?? data?.meta?.cursor;
+    if (state?.done === true || data?.has_more === false || data?.hasMore === false) { complete = true; pages++; break; }
+    if (!cursor || seen.has(String(cursor))) {
+      complete = rows.length < Math.max(1, Number(first.searchParams.get("limit") || 20));
+      pages++; break;
+    }
+    seen.add(String(cursor));
+    if (typeof cursor === "string" && /^https?:\/\//i.test(cursor)) current = cursor;
+    else { const u = new URL(first); u.searchParams.set("cursor", typeof cursor === "object" ? JSON.stringify(cursor) : cursor); current = u.toString(); }
+  }
+  return { rows: all, pages, paginationComplete: complete };
+}
+async function orderDetail(order, base) {
+  const oid = order.id ?? order.uuid; if (!oid) return order;
+  const d = await voyFetch(proxyUrl(base, "orders_detail", { id: oid }));
+  let item = d?.order ?? d?.data?.order ?? d?.data?.results ?? d?.data ?? d?.result ?? d?.results ?? d;
+  if (Array.isArray(item)) item = item[0] || {};
+  return { ...order, ...(item && typeof item === "object" ? item : {}) };
+}
+
+app.get("/api/health", (_q, r) => r.json({ ok: true, voypatiConnected: Boolean(voySession?.access) }));
+app.get("/api/config/status", (_q, r) => r.json({
+  envLoadedFromProjectRoot: true, transportUrlConfigured: Boolean(process.env.VOYPATI_TRANSPORT_URL),
+  productsUrlConfigured: Boolean(process.env.VOYPATI_PRODUCTS_URL), marketOrdersUrlConfigured: Boolean(process.env.VOYPATI_MARKET_ORDERS_URL),
+  csrfTokenConfigured: Boolean(process.env.VOYPATI_CSRF_TOKEN), voySessionActive: Boolean(voySession?.access)
+}));
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const username = str(req.body?.username), password = String(req.body?.password ?? "");
+    if (!username || !password) return res.status(400).json({ error: "Introduce usuario y contraseña." });
+    const r = await fetch("https://api.7casa.com/api/v1/auth/", { method: "POST",
+      headers: { accept: "*/*", "content-type": "application/json", ...(process.env.VOYPATI_CSRF_TOKEN ? { "X-CSRFTOKEN": process.env.VOYPATI_CSRF_TOKEN } : {}) },
+      body: JSON.stringify({ username, password }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.access) return res.status(401).json({ error: d.message || "No se pudo iniciar sesión en Voypati." });
+    voySession = { access: d.access, refresh: d.refresh || null, user: d.user || {}, client: d.client || {} };
+    res.json({ connected: true, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, range: d.client?.range?.name || null });
+  } catch (e) { fail(res, e, 502); }
+});
+app.post("/api/auth/logout", (_q, r) => { voySession = null; r.json({ ok: true }); });
+
+app.get("/api/summary", (_q, r) => {
+  const s = readStore(), transport = [...s.syncedTransport, ...s.manualTransport], market = [...s.syncedMarket, ...s.marketManual];
+  const total = transport.reduce((a, x) => a + num(x.price), 0);
+  r.json({ transportCount: transport.length, transportTotal: total, transportFivePercent: total * .05,
+    marketCount: market.length, marketCommission: market.reduce((a, x) => a + num(x.commission), 0),
+    referralCommission: s.referrals.reduce((a, x) => a + num(x.commission), 0), connected: Boolean(voySession?.access) });
+});
+app.get("/api/transport", (_q, r) => { const s = readStore(); r.json([...s.syncedTransport, ...s.manualTransport].sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
+app.post("/api/transport/manual", (q, r) => {
+  const { date, type, reference, price, description } = q.body || {};
+  if (!date || !type || price === "" || price == null || !Number.isFinite(Number(price)) || Number(price) < 0) return r.status(400).json({ error: "Fecha, tipo y precio válido son obligatorios." });
+  const s = readStore(), item = { id: id(), source: "manual", date, type: str(type), reference: str(reference), price: num(price), description: str(description), createdAt: new Date().toISOString() };
+  s.manualTransport.push(item); writeStore(s); r.status(201).json(item);
+});
+app.delete("/api/transport/manual/:id", (q, r) => { const s=readStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); writeStore(s); r.json({deleted:n!==s.manualTransport.length}); });
+app.get("/api/referrals", (_q,r) => r.json(readStore().referrals.sort((a,b)=>String(b.date).localeCompare(String(a.date))));
+app.post("/api/referrals", (q,r) => {
+  const {date,referralName,orderNumber,description,commission,status}=q.body||{};
+  if(!date||!str(referralName)||!str(orderNumber)||commission===""||commission==null||num(commission)<0) return r.status(400).json({error:"Completa referido, orden, fecha y comisión."});
+  const s=readStore(), item={id:id(),date,referralName:str(referralName),orderNumber:str(orderNumber),description:str(description),commission:num(commission),status:str(status)||"Acreditada",createdAt:new Date().toISOString()};
+  s.referrals.push(item);writeStore(s);r.status(201).json(item);
+});
+app.delete("/api/referrals/:id",(q,r)=>{const s=readStore(),n=s.referrals.length;s.referrals=s.referrals.filter(x=>x.id!==q.params.id);writeStore(s);r.json({deleted:n!==s.referrals.length});});
+app.get("/api/market",(_q,r)=>{const s=readStore();r.json({orders:s.syncedMarket,manual:s.marketManual});});
+app.post("/api/market/manual-commission",(q,r)=>{
+  const {date,orderNumber,description,commission,kind}=q.body||{};
+  if(!date||!str(orderNumber)||commission===""||commission==null||num(commission)<0)return r.status(400).json({error:"Fecha, número de orden y comisión son obligatorios."});
+  const s=readStore(),item={id:id(),date,orderNumber:str(orderNumber),description:str(description),commission:num(commission),kind:str(kind)||"Propia",createdAt:new Date().toISOString()};
+  s.marketManual.push(item);writeStore(s);r.status(201).json(item);
+});
+app.delete("/api/market/manual-commission/:id",(q,r)=>{const s=readStore(),n=s.marketManual.length;s.marketManual=s.marketManual.filter(x=>x.id!==q.params.id);writeStore(s);r.json({deleted:n!==s.marketManual.length});});
+
+app.post("/api/sync/transport",async(_q,r)=>{
+  try{
+    const url=process.env.VOYPATI_TRANSPORT_URL;if(!url)return r.status(501).json({error:"Configura VOYPATI_TRANSPORT_URL."});
+    const d=await voyFetch(url),rows=rowsOf(d),s=readStore(),existing=new Set(s.syncedTransport.map(x=>String(x.externalId)));let added=0;
+    for(const x of rows){if(x.id==null||existing.has(String(x.id)))continue;s.syncedTransport.push({id:id(),externalId:x.id,source:"voypati",date:x.scheduled_date||x.created_at||x.date,reference:x.tracking_code||x.id,type:x.shipment_type||"Transporte",status:x.status,price:num(x.pricing?.original_price),currency:x.pricing?.currency||"CUP",origin:x.origin||"",destination:x.destination||""});existing.add(String(x.id));added++;}
+    writeStore(s);r.json({received:rows.length,added});
+  }catch(e){fail(r,e,502);}
+});
+app.post("/api/sync/market-orders",async(_q,r)=>{
+  const ordersUrl=process.env.VOYPATI_MARKET_ORDERS_URL,productsUrl=process.env.VOYPATI_PRODUCTS_URL;
+  if(!ordersUrl)return r.status(501).json({error:"Falta configurar VOYPATI_MARKET_ORDERS_URL."});
+  if(!productsUrl)return r.status(501).json({error:"Falta configurar VOYPATI_PRODUCTS_URL como referencia interna de comisiones."});
+  try{
+    const [{rows:orders,pages,paginationComplete},rawProducts]=await Promise.all([fetchOrders(ordersUrl),fetchProducts(productsUrl)]);
+    const products=rawProducts.map(p=>({id:p.id,provider_variant_id:p.provider_variant_id,sku:p.sku,name:p.name||p.title||p.product_name||"",commission:p.commission==null||p.commission===""?null:num(p.commission)}));
+    const s=readStore();let added=0,updated=0,pending=0,detailsFetched=0,detailsFailed=0;
+    let i=0;const detailed=new Array(orders.length);
+    await Promise.all(Array.from({length:Math.min(5,orders.length)},async()=>{while(i<orders.length){const j=i++;try{detailed[j]=await orderDetail(orders[j],ordersUrl);detailsFetched++;}catch{detailed[j]=orders[j];detailsFailed++;}}}));
+    for(const order of detailed){
+      const externalId=order.id??order.uuid??order.number;if(externalId==null)continue;
+      const calc=calcCommission(order,products);if(calc.commission==null)pending++;
+      const record={externalId,source:"voypati",date:order.created_at||order.date,orderNumber:order.number||order.order_number||String(externalId),
+        status:typeof order.status==="object"?(order.status?.name||"Sin estado"):(order.status||"Sin estado"),
+        total:num(order.pricing?.total??order.total),currency:order.pricing?.currency||order.currency||"USD",
+        commission:calc.commission,commissionStatus:calc.commissionStatus,commissionItems:calc.commissionItems};
+      const old=s.syncedMarket.find(x=>String(x.externalId)===String(externalId));
+      if(old){Object.assign(old,record);updated++;}else{s.syncedMarket.push({id:id(),...record});added++;}
+    }
+    s.products=products;writeStore(s);
+    r.json({received:orders.length,pages,paginationComplete,added,updated,detailsFetched,detailsFailed,productsReferenced:products.length,pendingCommission:pending,
+      note:paginationComplete?"Se recorrieron las páginas disponibles; el catálogo solo se usó para calcular comisiones.":"No se pudo confirmar que Voypati haya entregado todas las páginas."});
+  }catch(e){fail(r,e,502);}
+});
+app.get("/api/reports/transport",(q,r)=>{
+  const start=str(q.query.start),end=str(q.query.end);if(!start||!end)return r.status(400).json({error:"Indica start y end en formato YYYY-MM-DD."});
+  const s=readStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
+});
+
+const port=Number(process.env.PORT||4000);
+app.listen(port,()=>console.log(`API lista en http://localhost:${port}`));
