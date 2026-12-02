@@ -1,12 +1,13 @@
 {
-  "name": "mi-gestion-voypati",
-  "private": true,
+  "name": "gestion-voypati-server",
   "version": "0.1.0",
-  "workspaces": ["client", "server"],
-  "scripts": {
-    "dev": "concurrently \"npm run dev -w server\" \"npm run dev -w client\"",
-    "build": "npm run build -w client",
-    "start": "npm run start -w server"
-  },
-  "devDependencies": { "concurrently": "^9.1.2" }
+  "type": "module",
+  "scripts": { "dev": "node --watch src/index.js", "start": "node src/index.js" },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "express-rate-limit": "^7.5.0"
+  }
 }
