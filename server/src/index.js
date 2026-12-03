@@ -195,7 +195,7 @@ app.get("/api/transport", (_q, r) => { const s = accountStore(); r.json([...s.sy
 app.post("/api/transport/manual", async (q, r) => {
   const { date, type, reference, price, description } = q.body || {};
   if (!date || !type || price === "" || price == null || !Number.isFinite(Number(price)) || Number(price) < 0) return r.status(400).json({ error: "Fecha, tipo y precio válido son obligatorios." });
-  const s = readStore(), item = { id: id(), source: "manual", date, type: str(type), reference: str(reference), price: num(price), description: str(description), createdAt: new Date().toISOString() };
+  const s = accountStore(), item = { id: id(), source: "manual", date, type: str(type), reference: str(reference), price: num(price), description: str(description), createdAt: new Date().toISOString() };
   s.manualTransport.push(item); await persistAccount(s); r.status(201).json(item);
 });
 app.delete("/api/transport/manual/:id", async (q, r) => { const s=accountStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); await persistAccount(s); r.json({deleted:n!==s.manualTransport.length}); });
