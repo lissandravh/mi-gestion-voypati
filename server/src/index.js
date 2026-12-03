@@ -142,13 +142,13 @@ app.post("/api/auth/login", async (req, res) => {
   try {
     const username = str(req.body?.username), password = String(req.body?.password ?? "");
     if (!username || !password) return res.status(400).json({ error: "Introduce usuario y contraseña." });
-    const r = await fetch("https://api.7casa.com/api/v1/auth/", { method: "POST",
+    const upstream = await fetch("https://api.7casa.com/api/v1/auth/", { method: "POST",
       headers: { accept: "*/*", "content-type": "application/json", ...(process.env.VOYPATI_CSRF_TOKEN ? { "X-CSRFTOKEN": process.env.VOYPATI_CSRF_TOKEN } : {}) },
       body: JSON.stringify({ username, password }) });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || !d.access) { const reason = d.message || d.detail || d.error || d.details?.detail || d.details?.message || `Respuesta HTTP ${r.status}`; return res.status(401).json({ error: `Voypati: ${reason}` }); }
+    const d = await upstream.json().catch(() => ({}));
+    if (!upstream.ok || !d.access) { const reason = d.message || d.detail || d.error || d.details?.detail || d.details?.message || `Respuesta HTTP ${upstream.status}`; return res.status(401).json({ error: `Voypati: ${reason}` }); }
     const session = { access: d.access, refresh: d.refresh || null, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, client: { range: d.client?.range ? { name: d.client.range.name } : null } };
-    r.setHeader("Set-Cookie", COOKIE + "=" + encodeURIComponent(encryptSession(session)) + "; " + cookieFlags);
+    res.setHeader("Set-Cookie", COOKIE + "=" + encodeURIComponent(encryptSession(session)) + "; " + cookieFlags);
     res.json({ connected: true, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, range: d.client?.range?.name || null });
   } catch (e) { fail(res, e, 502); }
 });
