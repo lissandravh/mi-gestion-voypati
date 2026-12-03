@@ -171,7 +171,7 @@ app.post("/api/transport/manual", async (q, r) => {
   s.manualTransport.push(item); await writeStore(s); r.status(201).json(item);
 });
 app.delete("/api/transport/manual/:id", async (q, r) => { const s=readStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); await writeStore(s); r.json({deleted:n!==s.manualTransport.length}); });
-app.get("/api/referrals", (_q,r) => r.json(readStore().referrals.sort((a,b)=>String(b.date).localeCompare(String(a.date))));
+app.get("/api/referrals", (_q, r) => { const items = readStore().referrals.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))); r.json(items); });
 app.post("/api/referrals", async (q,r) => {
   const {date,referralName,orderNumber,description,commission,status}=q.body||{};
   if(!date||!str(referralName)||!str(orderNumber)||commission===""||commission==null||num(commission)<0) return r.status(400).json({error:"Completa referido, orden, fecha y comisión."});
