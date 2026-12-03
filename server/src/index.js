@@ -6,25 +6,57 @@ import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import crypto from "node:crypto";
-import { readStore, writeStore } from "./store.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { initializeStore, readStore, writeStore } from "./store.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(here, "../../.env") });
 const app = express();
+const sessions = new AsyncLocalStorage();
 app.use(helmet());
-app.use(cors({ origin: process.env.CLIENT_ORIGIN || "http://localhost:5173" }));
+app.use(cors({ origin: process.env.CLIENT_ORIGIN || "http://localhost:5173", credentials: true }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }));
 
-let voySession = null;
+const COOKIE = "voypati_session";
+function key() {
+  const secret = process.env.APP_SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new Error("Configura APP_SESSION_SECRET con al menos 32 caracteres.");
+  return crypto.createHash("sha256").update(secret).digest();
+}
+function encryptSession(data) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key(), iv);
+  const body = Buffer.concat([cipher.update(JSON.stringify(data), "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), body].map(v => v.toString("base64url")).join(".");
+}
+function decryptSession(value) {
+  try {
+    const parts = String(value || "").split(".");
+    const iv = Buffer.from(parts[0], "base64url"), tag = Buffer.from(parts[1], "base64url"), body = Buffer.from(parts[2], "base64url");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key(), iv);
+    decipher.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8"));
+  } catch { return null; }
+}
+function cookies(header = "") {
+  return Object.fromEntries(header.split(";").map(v => v.trim()).filter(Boolean).map(v => {
+    const i = v.indexOf("="); return [v.slice(0, i), decodeURIComponent(v.slice(i + 1))];
+  }));
+}
+const cookieFlags = "Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=43200";
+app.use(async (_req, _res, next) => { try { await initializeStore(); next(); } catch (e) { next(e); } });
+app.use((req, _res, next) => sessions.run(decryptSession(cookies(req.headers.cookie)[COOKIE]), next));
+
 const id = () => crypto.randomUUID();
 const str = v => String(v ?? "").trim();
 const num = v => Number.isFinite(Number(v)) ? Number(v) : 0;
 const fail = (res, e, status = 500) => res.status(status).json({ error: e?.message || String(e) });
 
 async function voyFetch(url) {
-  if (!voySession?.access) throw new Error("Inicia sesión en Voypati primero.");
-  const r = await fetch(url, { headers: { accept: "application/json", Authorization: `Bearer ${voySession.access}` } });
+  const session = sessions.getStore();
+  if (!session?.access) throw new Error("Inicia sesión en Voypati primero.");
+  const r = await fetch(url, { headers: { accept: "application/json", Authorization: `Bearer ${session.access}` } });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.message || `Voypati respondió ${r.status}`);
   return data;
@@ -98,11 +130,11 @@ async function orderDetail(order, base) {
   return { ...order, ...(item && typeof item === "object" ? item : {}) };
 }
 
-app.get("/api/health", (_q, r) => r.json({ ok: true, voypatiConnected: Boolean(voySession?.access) }));
+app.get("/api/health", (_q, r) => r.json({ ok: true, voypatiConnected: Boolean(sessions.getStore()?.access) }));
 app.get("/api/config/status", (_q, r) => r.json({
   envLoadedFromProjectRoot: true, transportUrlConfigured: Boolean(process.env.VOYPATI_TRANSPORT_URL),
   productsUrlConfigured: Boolean(process.env.VOYPATI_PRODUCTS_URL), marketOrdersUrlConfigured: Boolean(process.env.VOYPATI_MARKET_ORDERS_URL),
-  csrfTokenConfigured: Boolean(process.env.VOYPATI_CSRF_TOKEN), voySessionActive: Boolean(voySession?.access)
+  csrfTokenConfigured: Boolean(process.env.VOYPATI_CSRF_TOKEN), voySessionActive: Boolean(sessions.getStore()?.access)
 }));
 app.post("/api/auth/login", async (req, res) => {
   try {
@@ -113,18 +145,21 @@ app.post("/api/auth/login", async (req, res) => {
       body: JSON.stringify({ username, password }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.access) return res.status(401).json({ error: d.message || "No se pudo iniciar sesión en Voypati." });
-    voySession = { access: d.access, refresh: d.refresh || null, user: d.user || {}, client: d.client || {} };
+    const session = { access: d.access, refresh: d.refresh || null, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, client: { range: d.client?.range ? { name: d.client.range.name } : null } };
+    r.setHeader("Set-Cookie", COOKIE + "=" + encodeURIComponent(encryptSession(session)) + "; " + cookieFlags);
     res.json({ connected: true, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, range: d.client?.range?.name || null });
   } catch (e) { fail(res, e, 502); }
 });
-app.post("/api/auth/logout", (_q, r) => { voySession = null; r.json({ ok: true }); });
+app.get("/api/auth/session", (_q, r) => { const v=sessions.getStore(); r.json({ connected:Boolean(v?.access), user:v?.user || null }); });
+app.post("/api/auth/logout", (_q, r) => { r.setHeader("Set-Cookie", COOKIE + "=; Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=0"); r.json({ ok: true }); });
+app.use("/api", (q, r, next) => { const open=["/health","/config/status","/auth/login","/auth/session","/auth/logout"].includes(q.path); if(open) return next(); if(!sessions.getStore()?.access) return r.status(401).json({error:"Inicia sesión en Voypati para acceder a la gestión."}); next(); });
 
 app.get("/api/summary", (_q, r) => {
   const s = readStore(), transport = [...s.syncedTransport, ...s.manualTransport], market = [...s.syncedMarket, ...s.marketManual];
   const total = transport.reduce((a, x) => a + num(x.price), 0);
   r.json({ transportCount: transport.length, transportTotal: total, transportFivePercent: total * .05,
     marketCount: market.length, marketCommission: market.reduce((a, x) => a + num(x.commission), 0),
-    referralCommission: s.referrals.reduce((a, x) => a + num(x.commission), 0), connected: Boolean(voySession?.access) });
+    referralCommission: s.referrals.reduce((a, x) => a + num(x.commission), 0), connected: Boolean(sessions.getStore()?.access) });
 });
 app.get("/api/transport", (_q, r) => { const s = readStore(); r.json([...s.syncedTransport, ...s.manualTransport].sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
 app.post("/api/transport/manual", (q, r) => {
@@ -190,5 +225,4 @@ app.get("/api/reports/transport",(q,r)=>{
   const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
 });
 
-const port=Number(process.env.PORT||4000);
-app.listen(port,()=>console.log(`API lista en http://localhost:${port}`));
+export default app;
