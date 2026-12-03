@@ -154,7 +154,6 @@ app.post("/api/auth/login", async (req, res) => {
 });
 app.get("/api/auth/session", (_q, r) => { const v=sessions.getStore(); r.json({ connected:Boolean(v?.access), user:v?.user || null }); });
 app.post("/api/auth/logout", (_q, r) => { r.setHeader("Set-Cookie", COOKIE + "=; Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=0"); r.json({ ok: true }); });
-app.use("/api", (q,r,next) => { const open=["/health","/config/status","/auth/login","/auth/session","/auth/logout"].includes(q.path); if(open)return next(); if(!sessions.getStore()?.access)return r.status(401).json({error:"Inicia sesión en Voypati para acceder a la gestión."}); next(); });
 app.use("/api", (q, r, next) => { const open=["/health","/config/status","/auth/login","/auth/session","/auth/logout"].includes(q.path); if(open) return next(); if(!sessions.getStore()?.access) return r.status(401).json({error:"Inicia sesión en Voypati para acceder a la gestión."}); next(); });
 
 app.get("/api/summary", (_q, r) => {
