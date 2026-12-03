@@ -204,7 +204,7 @@ app.post("/api/sync/transport",async(q,r)=>{
     const count=Number(payload?.count??payload?.pagination?.count??payload?.meta?.count);
     let nextPage=null;
     if(next){
-      if(typeof next==="string"&&/^https?:\\/\\//i.test(next)){
+      if(typeof next==="string"&&/^https?:\/\//i.test(next)){
         try{const nextUrl=new URL(next);nextPage=Number(nextUrl.searchParams.get("page"))||page+1;}
         catch{nextPage=page+1;}
       }else nextPage=page+1;
