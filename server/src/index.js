@@ -14,7 +14,7 @@ dotenv.config({ path: path.resolve(here, "../../.env") });
 const app = express();
 const sessions = new AsyncLocalStorage();
 app.use(helmet());
-app.use(cors({ origin: process.env.CLIENT_ORIGIN || "http://localhost:5173", credentials: true }));
+app.use(cors({ origin(origin, callback) { if (!origin || origin === "http://localhost:5173" || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return callback(null, true); return callback(new Error("Origen no autorizado.")); }, credentials: true }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }));
 
@@ -146,7 +146,7 @@ app.post("/api/auth/login", async (req, res) => {
       headers: { accept: "*/*", "content-type": "application/json", ...(process.env.VOYPATI_CSRF_TOKEN ? { "X-CSRFTOKEN": process.env.VOYPATI_CSRF_TOKEN } : {}) },
       body: JSON.stringify({ username, password }) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok || !d.access) return res.status(401).json({ error: d.message || "No se pudo iniciar sesión en Voypati." });
+    if (!r.ok || !d.access) { const reason = d.message || d.detail || d.error || d.details?.detail || d.details?.message || `Respuesta HTTP ${r.status}`; return res.status(401).json({ error: `Voypati: ${reason}` }); }
     const session = { access: d.access, refresh: d.refresh || null, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, client: { range: d.client?.range ? { name: d.client.range.name } : null } };
     r.setHeader("Set-Cookie", COOKIE + "=" + encodeURIComponent(encryptSession(session)) + "; " + cookieFlags);
     res.json({ connected: true, user: { first_name: d.user?.first_name, last_name: d.user?.last_name, username: d.user?.username }, range: d.client?.range?.name || null });
