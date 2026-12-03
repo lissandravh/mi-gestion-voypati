@@ -199,14 +199,14 @@ app.post("/api/transport/manual", async (q, r) => {
   s.manualTransport.push(item); await persistAccount(s); r.status(201).json(item);
 });
 app.delete("/api/transport/manual/:id", async (q, r) => { const s=accountStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); await persistAccount(s); r.json({deleted:n!==s.manualTransport.length}); });
-app.get("/api/referrals", (_q, r) => { const items = readStore().referrals.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))); r.json(items); });
+app.get("/api/referrals", (_q, r) => { const items = accountStore().referrals.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))); r.json(items); });
 app.post("/api/referrals", async (q,r) => {
   const {date,referralName,orderNumber,description,commission,status}=q.body||{};
   if(!date||!str(referralName)||!str(orderNumber)||commission===""||commission==null||num(commission)<0) return r.status(400).json({error:"Completa referido, orden, fecha y comisión."});
-  const s=readStore(), item={id:id(),date,referralName:str(referralName),orderNumber:str(orderNumber),description:str(description),commission:num(commission),status:str(status)||"Acreditada",createdAt:new Date().toISOString()};
+  const s=accountStore(), item={id:id(),date,referralName:str(referralName),orderNumber:str(orderNumber),description:str(description),commission:num(commission),status:str(status)||"Acreditada",createdAt:new Date().toISOString()};
   s.referrals.push(item);await persistAccount(s);r.status(201).json(item);
 });
-app.delete("/api/referrals/:id",async(q,r)=>{const s=readStore(),n=s.referrals.length;s.referrals=s.referrals.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.referrals.length});});
+app.delete("/api/referrals/:id",async(q,r)=>{const s=accountStore(),n=s.referrals.length;s.referrals=s.referrals.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.referrals.length});});
 app.get("/api/market",(_q,r)=>{const s=accountStore();r.json({orders:s.syncedMarket,manual:s.marketManual});});
 app.post("/api/market/manual-commission",async(q,r)=>{
   const {date,orderNumber,description,commission,kind}=q.body||{};
@@ -214,7 +214,7 @@ app.post("/api/market/manual-commission",async(q,r)=>{
   const s=accountStore(),item={id:id(),date,orderNumber:str(orderNumber),description:str(description),commission:num(commission),kind:str(kind)||"Propia",createdAt:new Date().toISOString()};
   s.marketManual.push(item);await persistAccount(s);r.status(201).json(item);
 });
-app.delete("/api/market/manual-commission/:id",async(q,r)=>{const s=readStore(),n=s.marketManual.length;s.marketManual=s.marketManual.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.marketManual.length});});
+app.delete("/api/market/manual-commission/:id",async(q,r)=>{const s=accountStore(),n=s.marketManual.length;s.marketManual=s.marketManual.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.marketManual.length});});
 
 app.post("/api/sync/transport",async(q,r)=>{
   try{
