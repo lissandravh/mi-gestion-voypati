@@ -82,7 +82,9 @@ function calcCommission(order, products) {
     const nested = line.product && typeof line.product === "object" ? line.product : {};
     const pid = line.variant_id ?? line.variant?.id ?? line.product_variant_id ?? line.product_id ?? line.productId ?? line.provider_variant_id ?? nested.id ?? line.id_product;
     const name = line.product_name ?? line.name ?? line.title ?? nested.name ?? nested.title;
+    const sku = line.sku ?? line.product_sku ?? nested.sku;
     const p = products.find(x => pid != null && (String(x.id) === String(pid) || String(x.product_id) === String(pid) || String(x.provider_variant_id) === String(pid)))
+      || products.find(x => sku && x.sku && norm(x.sku) === norm(sku))
       || products.find(x => name && norm(x.name) === norm(name));
     const quantity = Math.max(1, num(line.quantity ?? line.qty ?? line.amount_units ?? 1));
     const per = p?.commission == null || p.commission === "" ? null : num(p.commission);
@@ -189,10 +191,29 @@ app.delete("/api/market/manual-commission/:id",async(q,r)=>{const s=readStore(),
 
 app.post("/api/sync/transport",async(_q,r)=>{
   try{
-    const url=process.env.VOYPATI_TRANSPORT_URL;if(!url)return r.status(501).json({error:"Configura VOYPATI_TRANSPORT_URL."});
-    const d=await voyFetch(url),rows=rowsOf(d),s=readStore(),existing=new Set(s.syncedTransport.map(x=>String(x.externalId)));let added=0;
-    for(const x of rows){if(x.id==null||existing.has(String(x.id)))continue;s.syncedTransport.push({id:id(),externalId:x.id,source:"voypati",date:x.scheduled_date||x.created_at||x.date,reference:x.tracking_code||x.id,type:x.shipment_type||"Transporte",status:x.status,price:num(x.pricing?.original_price),currency:x.pricing?.currency||"CUP",origin:x.origin||"",destination:x.destination||""});existing.add(String(x.id));added++;}
-    await writeStore(s);r.json({received:rows.length,added});
+    const base=process.env.VOYPATI_TRANSPORT_URL;
+    if(!base)return r.status(501).json({error:"Configura VOYPATI_TRANSPORT_URL."});
+    const first=new URL(base),pageSize=Math.max(1,Number(first.searchParams.get("page_size")||200));
+    let current=base,page=Number(first.searchParams.get("page")||1),pages=0,complete=false;
+    const all=[],seen=new Set();
+    for(;pages<200;pages++){
+      const payload=await voyFetch(current),items=rowsOf(payload);all.push(...items);
+      const next=payload?.next??payload?.pagination?.next??payload?.meta?.next;
+      const count=Number(payload?.count??payload?.pagination?.count??payload?.meta?.count);
+      if(next&&typeof next==="string"&&/^https?:\/\//i.test(next)){if(seen.has(next))break;seen.add(next);current=next;continue;}
+      if(next||(Number.isFinite(count)&&count>all.length)){const u=new URL(base);u.searchParams.set("page",String(++page));current=u.toString();continue;}
+      complete=items.length<pageSize||items.length===0||(Number.isFinite(count)&&all.length>=count);break;
+    }
+    const store=readStore();let added=0,updated=0;
+    for(const x of all){
+      const externalId=x.id??x.uuid??x.tracking_code??x.tracking_number;if(externalId==null)continue;
+      const record={externalId,source:"voypati",date:x.scheduled_date||x.created_at||x.date,reference:x.tracking_code||x.tracking_number||x.order_number||externalId,
+        type:x.shipment_type||x.service_type||"Transporte",status:typeof x.status==="object"?(x.status?.name||x.status?.value||"Sin estado"):(x.status||"Sin estado"),
+        price:num(x.pricing?.original_price??x.original_price??x.price),currency:x.pricing?.currency||x.currency||"CUP",origin:x.origin||"",destination:x.destination||""};
+      const existing=store.syncedTransport.find(v=>String(v.externalId)===String(externalId));
+      if(existing){Object.assign(existing,record);updated++;}else{store.syncedTransport.push({id:id(),...record});added++;}
+    }
+    await writeStore(store);r.json({received:all.length,pages:pages+1,added,updated,paginationComplete:complete});
   }catch(e){fail(r,e,502);}
 });
 app.post("/api/sync/market-orders",async(_q,r)=>{
@@ -225,5 +246,10 @@ app.get("/api/reports/transport",(q,r)=>{
   const s=readStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>{const as=String(a.status||"").toLowerCase().includes("schedul"),bs=String(b.status||"").toLowerCase().includes("schedul");return Number(as)-Number(bs)||String(a.date).localeCompare(String(b.date));});
   const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
 });
+
+if (process.env.VERCEL !== "1") {
+  const port = Number(process.env.PORT || 4000);
+  app.listen(port, () => console.log(`API lista en http://localhost:${port}`));
+}
 
 export default app;
