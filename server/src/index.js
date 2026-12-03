@@ -194,7 +194,7 @@ app.get("/api/summary", (_q, r) => {
   const activeTransport = transport.filter(x => !isCancelled(x));
   const total = activeTransport.reduce((a, x) => a + num(x.price), 0);
   r.json({ transportCount: activeTransport.length, transportTotal: total, transportFivePercent: total * .05,
-    marketCount: market.length, marketCommission: market.reduce((a, x) => a + num(x.commission), 0),
+    marketCount: market.filter(x => !isCancelled(x)).length, marketCommission: market.filter(x => !isCancelled(x)).reduce((a, x) => a + num(x.commission), 0),
     referralCommission: s.referrals.reduce((a, x) => a + num(x.commission), 0), connected: Boolean(sessions.getStore()?.access) });
 });
 app.get("/api/transport", (_q, r) => { const s = accountStore(); r.json([...s.syncedTransport, ...s.manualTransport].filter(x => !isCancelled(x)).sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
@@ -213,7 +213,7 @@ app.post("/api/referrals", async (q,r) => {
   s.referrals.push(item);await persistAccount(s);r.status(201).json(item);
 });
 app.delete("/api/referrals/:id",async(q,r)=>{const s=accountStore(),n=s.referrals.length;s.referrals=s.referrals.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.referrals.length});});
-app.get("/api/market",(_q,r)=>{const s=accountStore();r.json({orders:s.syncedMarket,manual:s.marketManual});});
+app.get("/api/market",(_q,r)=>{const s=accountStore();r.json({orders:s.syncedMarket.filter(x=>!isCancelled(x)),manual:s.marketManual});});
 app.post("/api/market/manual-commission",async(q,r)=>{
   const {date,orderNumber,description,commission,kind}=q.body||{};
   if(!date||!str(orderNumber)||commission===""||commission==null||num(commission)<0)return r.status(400).json({error:"Fecha, número de orden y comisión son obligatorios."});
@@ -286,12 +286,16 @@ app.post("/api/sync/market-orders",async(q,r)=>{
     await Promise.all(Array.from({length:Math.min(5,orders.length)},async()=>{while(i<orders.length){const j=i++;try{detailed[j]=await orderDetail(orders[j],ordersUrl);detailsFetched++;}catch{detailed[j]=orders[j];detailsFailed++;}}}));
     for(const order of detailed){
       const externalId=order.id??order.uuid??order.number;if(externalId==null)continue;
+      const old=s.syncedMarket.find(x=>String(x.externalId)===String(externalId));
+      if(isCancelled(order)){
+        if(old) s.syncedMarket=s.syncedMarket.filter(x=>String(x.externalId)!==String(externalId));
+        continue;
+      }
       const calc=calcCommission(order,products);if(calc.commission==null)pending++;
       const record={externalId,source:"voypati",date:order.created_at||order.date,orderNumber:order.number||order.order_number||String(externalId),
         status:typeof order.status==="object"?(order.status?.name||"Sin estado"):(order.status||"Sin estado"),
         total:num(order.pricing?.total??order.total),currency:order.pricing?.currency||order.currency||"USD",
         commission:calc.commission,commissionStatus:calc.commissionStatus,commissionItems:calc.commissionItems};
-      const old=s.syncedMarket.find(x=>String(x.externalId)===String(externalId));
       if(old) { Object.assign(old,record); updated++; } else { s.syncedMarket.push({id:id(),...record}); added++; }
     }
     s.products=products;
