@@ -52,6 +52,33 @@ app.use((req, _res, next) => sessions.run(decryptSession(cookies(req.headers.coo
 const id = () => crypto.randomUUID();
 const str = v => String(v ?? "").trim();
 const num = v => Number.isFinite(Number(v)) ? Number(v) : 0;
+
+// Cada cuenta de Voypati tiene un espacio de datos independiente.
+// Los datos históricos existentes se asignan a la cuenta original 55133787.
+function currentAccountKey() {
+  const username = str(sessions.getStore()?.user?.username);
+  if (!username) throw new Error("La sesión de Voypati no devolvió el nombre de usuario.");
+  return username.toLowerCase();
+}
+function accountStore() {
+  const root = readStore();
+  root.accounts ||= {};
+  const legacyKeys = ["manualTransport", "referrals", "marketManual", "syncedTransport", "syncedMarket", "products"];
+  const hasLegacy = legacyKeys.some(k => Array.isArray(root[k]) && root[k].length);
+  if (!Object.keys(root.accounts).length && hasLegacy) {
+    root.accounts["55133787"] = Object.fromEntries(legacyKeys.map(k => [k, root[k] || []]));
+    for (const k of legacyKeys) root[k] = [];
+  }
+  const key = currentAccountKey();
+  if (!root.accounts[key]) root.accounts[key] = { manualTransport: [], referrals: [], marketManual: [], syncedTransport: [], syncedMarket: [], products: [] };
+  return root.accounts[key];
+}
+async function persistAccount(account) {
+  const root = readStore();
+  root.accounts ||= {};
+  root.accounts[currentAccountKey()] = account;
+  await writeStore(root);
+}
 const fail = (res, e, status = 500) => res.status(status).json({ error: e?.message || String(e) });
 
 async function voyFetch(url) {
@@ -158,36 +185,36 @@ app.post("/api/auth/logout", (_q, r) => { r.setHeader("Set-Cookie", COOKIE + "=;
 app.use("/api", (q, r, next) => { const open=["/health","/config/status","/auth/login","/auth/session","/auth/logout"].includes(q.path); if(open) return next(); if(!sessions.getStore()?.access) return r.status(401).json({error:"Inicia sesión en Voypati para acceder a la gestión."}); next(); });
 
 app.get("/api/summary", (_q, r) => {
-  const s = readStore(), transport = [...s.syncedTransport, ...s.manualTransport], market = [...s.syncedMarket, ...s.marketManual];
+  const s = accountStore(), transport = [...s.syncedTransport, ...s.manualTransport], market = [...s.syncedMarket, ...s.marketManual];
   const total = transport.reduce((a, x) => a + num(x.price), 0);
   r.json({ transportCount: transport.length, transportTotal: total, transportFivePercent: total * .05,
     marketCount: market.length, marketCommission: market.reduce((a, x) => a + num(x.commission), 0),
     referralCommission: s.referrals.reduce((a, x) => a + num(x.commission), 0), connected: Boolean(sessions.getStore()?.access) });
 });
-app.get("/api/transport", (_q, r) => { const s = readStore(); r.json([...s.syncedTransport, ...s.manualTransport].sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
+app.get("/api/transport", (_q, r) => { const s = accountStore(); r.json([...s.syncedTransport, ...s.manualTransport].sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
 app.post("/api/transport/manual", async (q, r) => {
   const { date, type, reference, price, description } = q.body || {};
   if (!date || !type || price === "" || price == null || !Number.isFinite(Number(price)) || Number(price) < 0) return r.status(400).json({ error: "Fecha, tipo y precio válido son obligatorios." });
   const s = readStore(), item = { id: id(), source: "manual", date, type: str(type), reference: str(reference), price: num(price), description: str(description), createdAt: new Date().toISOString() };
-  s.manualTransport.push(item); await writeStore(s); r.status(201).json(item);
+  s.manualTransport.push(item); await persistAccount(s); r.status(201).json(item);
 });
-app.delete("/api/transport/manual/:id", async (q, r) => { const s=readStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); await writeStore(s); r.json({deleted:n!==s.manualTransport.length}); });
+app.delete("/api/transport/manual/:id", async (q, r) => { const s=accountStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); await persistAccount(s); r.json({deleted:n!==s.manualTransport.length}); });
 app.get("/api/referrals", (_q, r) => { const items = readStore().referrals.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))); r.json(items); });
 app.post("/api/referrals", async (q,r) => {
   const {date,referralName,orderNumber,description,commission,status}=q.body||{};
   if(!date||!str(referralName)||!str(orderNumber)||commission===""||commission==null||num(commission)<0) return r.status(400).json({error:"Completa referido, orden, fecha y comisión."});
   const s=readStore(), item={id:id(),date,referralName:str(referralName),orderNumber:str(orderNumber),description:str(description),commission:num(commission),status:str(status)||"Acreditada",createdAt:new Date().toISOString()};
-  s.referrals.push(item);await writeStore(s);r.status(201).json(item);
+  s.referrals.push(item);await persistAccount(s);r.status(201).json(item);
 });
-app.delete("/api/referrals/:id",async(q,r)=>{const s=readStore(),n=s.referrals.length;s.referrals=s.referrals.filter(x=>x.id!==q.params.id);await writeStore(s);r.json({deleted:n!==s.referrals.length});});
-app.get("/api/market",(_q,r)=>{const s=readStore();r.json({orders:s.syncedMarket,manual:s.marketManual});});
+app.delete("/api/referrals/:id",async(q,r)=>{const s=readStore(),n=s.referrals.length;s.referrals=s.referrals.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.referrals.length});});
+app.get("/api/market",(_q,r)=>{const s=accountStore();r.json({orders:s.syncedMarket,manual:s.marketManual});});
 app.post("/api/market/manual-commission",async(q,r)=>{
   const {date,orderNumber,description,commission,kind}=q.body||{};
   if(!date||!str(orderNumber)||commission===""||commission==null||num(commission)<0)return r.status(400).json({error:"Fecha, número de orden y comisión son obligatorios."});
-  const s=readStore(),item={id:id(),date,orderNumber:str(orderNumber),description:str(description),commission:num(commission),kind:str(kind)||"Propia",createdAt:new Date().toISOString()};
-  s.marketManual.push(item);await writeStore(s);r.status(201).json(item);
+  const s=accountStore(),item={id:id(),date,orderNumber:str(orderNumber),description:str(description),commission:num(commission),kind:str(kind)||"Propia",createdAt:new Date().toISOString()};
+  s.marketManual.push(item);await persistAccount(s);r.status(201).json(item);
 });
-app.delete("/api/market/manual-commission/:id",async(q,r)=>{const s=readStore(),n=s.marketManual.length;s.marketManual=s.marketManual.filter(x=>x.id!==q.params.id);await writeStore(s);r.json({deleted:n!==s.marketManual.length});});
+app.delete("/api/market/manual-commission/:id",async(q,r)=>{const s=readStore(),n=s.marketManual.length;s.marketManual=s.marketManual.filter(x=>x.id!==q.params.id);await persistAccount(s);r.json({deleted:n!==s.marketManual.length});});
 
 app.post("/api/sync/transport",async(q,r)=>{
   try{
@@ -210,7 +237,7 @@ app.post("/api/sync/transport",async(q,r)=>{
       }else nextPage=page+1;
     }else if(Number.isFinite(count)&&count>page*pageSize) nextPage=page+1;
     else if(items.length>=pageSize) nextPage=page+1;
-    const store=readStore();let added=0,updated=0;
+    const store=accountStore();let added=0,updated=0;
     for(const x of items){
       const externalId=x.id??x.uuid??x.tracking_code??x.tracking_number;if(externalId==null)continue;
       const record={externalId,source:"voypati",date:x.scheduled_date||x.created_at||x.date,reference:x.tracking_code||x.tracking_number||x.order_number||externalId,
@@ -219,18 +246,36 @@ app.post("/api/sync/transport",async(q,r)=>{
       const existing=store.syncedTransport.find(v=>String(v.externalId)===String(externalId));
       if(existing){Object.assign(existing,record);updated++;}else{store.syncedTransport.push({id:id(),...record});added++;}
     }
-    await writeStore(store);
+    await persistAccount(store);
     r.json({received:items.length,pages:1,page,added,updated,nextPage,done:nextPage==null});
   }catch(e){fail(r,e,502);}
 });
-app.post("/api/sync/market-orders",async(_q,r)=>{
+app.post("/api/sync/market-orders",async(q,r)=>{
   const ordersUrl=process.env.VOYPATI_MARKET_ORDERS_URL,productsUrl=process.env.VOYPATI_PRODUCTS_URL;
   if(!ordersUrl)return r.status(501).json({error:"Falta configurar VOYPATI_MARKET_ORDERS_URL."});
   if(!productsUrl)return r.status(501).json({error:"Falta configurar VOYPATI_PRODUCTS_URL como referencia interna de comisiones."});
   try{
-    const [{rows:orders,pages,paginationComplete},rawProducts]=await Promise.all([fetchOrders(ordersUrl),fetchProducts(productsUrl)]);
-    const products=rawProducts.flatMap(p=>{const vs=Array.isArray(p.variants)?p.variants:[];if(vs.length)return vs.map(v=>({id:v.id,product_id:p.id,provider_variant_id:v.id,sku:v.sku||p.sku||"",name:v.name||p.name||p.title||p.product_name||"",commission:(v.commission??p.commission)==null||(v.commission??p.commission)===""?null:num(v.commission??p.commission)}));return [{id:p.id,product_id:p.id,provider_variant_id:p.provider_variant_id,sku:p.sku,name:p.name||p.title||p.product_name||"",commission:p.commission==null||p.commission===""?null:num(p.commission)}];});
-    const s=readStore();let added=0,updated=0,pending=0,detailsFetched=0,detailsFailed=0;
+    const s=accountStore();
+    const page=Math.max(1,Number(q.body?.page)||1);
+    const cursor=q.body?.cursor;
+    const requestUrl=new URL(ordersUrl);
+    requestUrl.searchParams.set("limit","10");
+    if(cursor){
+      if(typeof cursor==="string"&&/^https?:\/\//i.test(cursor)) requestUrl.href=cursor;
+      else requestUrl.searchParams.set("cursor",typeof cursor==="object"?JSON.stringify(cursor):String(cursor));
+    } else requestUrl.searchParams.set("page",String(page));
+    const payload=await voyFetch(requestUrl.toString());
+    const orders=rowsOf(payload);
+    const nextCursor=payload?.next_cursor??payload?.nextCursor??payload?.pagination?.next_cursor??payload?.pagination?.nextCursor??payload?.meta?.next_cursor??payload?.cursor_next??payload?.next??null;
+    const products=s.products?.length?s.products:await (async()=> {
+      const raw=await fetchProducts(productsUrl);
+      return raw.flatMap(p=>{
+        const vs=Array.isArray(p.variants)?p.variants:[];
+        if(vs.length)return vs.map(v=>({id:v.id,product_id:p.id,provider_variant_id:v.id,sku:v.sku||p.sku||"",name:v.name||p.name||p.title||p.product_name||"",commission:(v.commission??p.commission)==null||(v.commission??p.commission)===""?null:num(v.commission??p.commission)}));
+        return [{id:p.id,product_id:p.id,provider_variant_id:p.provider_variant_id,sku:p.sku,name:p.name||p.title||p.product_name||"",commission:p.commission==null||p.commission===""?null:num(p.commission)}];
+      });
+    })();
+    let added=0,updated=0,pending=0,detailsFetched=0,detailsFailed=0;
     let i=0;const detailed=new Array(orders.length);
     await Promise.all(Array.from({length:Math.min(5,orders.length)},async()=>{while(i<orders.length){const j=i++;try{detailed[j]=await orderDetail(orders[j],ordersUrl);detailsFetched++;}catch{detailed[j]=orders[j];detailsFailed++;}}}));
     for(const order of detailed){
@@ -241,16 +286,19 @@ app.post("/api/sync/market-orders",async(_q,r)=>{
         total:num(order.pricing?.total??order.total),currency:order.pricing?.currency||order.currency||"USD",
         commission:calc.commission,commissionStatus:calc.commissionStatus,commissionItems:calc.commissionItems};
       const old=s.syncedMarket.find(x=>String(x.externalId)===String(externalId));
-      if(old){Object.assign(old,record);updated++;}else{s.syncedMarket.push({id:id(),...record});added++;}
+      if(old) { Object.assign(old,record); updated++; } else { s.syncedMarket.push({id:id(),...record}); added++; }
     }
-    s.products=products;await writeStore(s);
-    r.json({received:orders.length,pages,paginationComplete,added,updated,detailsFetched,detailsFailed,productsReferenced:products.length,pendingCommission:pending,
-      note:paginationComplete?"Se recorrieron las páginas disponibles; el catálogo solo se usó para calcular comisiones.":"No se pudo confirmar que Voypati haya entregado todas las páginas."});
+    s.products=products;
+    await persistAccount(s);
+    const cursorValue=nextCursor && (typeof nextCursor==="object"?JSON.stringify(nextCursor):String(nextCursor));
+    const nextPage=cursorValue ? page+1 : (orders.length===10?page+1:null);
+    r.json({received:orders.length,pages:1,page,nextPage,nextCursor:cursorValue,added,updated,detailsFetched,detailsFailed,productsReferenced:products.length,pendingCommission:pending,
+      paginationComplete:!cursorValue&&orders.length<10,note:"Sincronización por bloques; vuelve a consultar la siguiente página para continuar."});
   }catch(e){fail(r,e,502);}
 });
 app.get("/api/reports/transport",(q,r)=>{
   const start=str(q.query.start),end=str(q.query.end);if(!start||!end)return r.status(400).json({error:"Indica start y end en formato YYYY-MM-DD."});
-  const s=readStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>{const as=String(a.status||"").toLowerCase().includes("schedul"),bs=String(b.status||"").toLowerCase().includes("schedul");return Number(as)-Number(bs)||String(a.date).localeCompare(String(b.date));});
+  const s=accountStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>{const as=String(a.status||"").toLowerCase().includes("schedul"),bs=String(b.status||"").toLowerCase().includes("schedul");return Number(as)-Number(bs)||String(a.date).localeCompare(String(b.date));});
   const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
 });
 
