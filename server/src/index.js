@@ -80,9 +80,9 @@ function calcCommission(order, products) {
   let total = 0, found = 0;
   const commissionItems = lines.map(line => {
     const nested = line.product && typeof line.product === "object" ? line.product : {};
-    const pid = line.product_id ?? line.productId ?? line.provider_variant_id ?? nested.id ?? line.id_product;
+    const pid = line.variant_id ?? line.variant?.id ?? line.product_variant_id ?? line.product_id ?? line.productId ?? line.provider_variant_id ?? nested.id ?? line.id_product;
     const name = line.product_name ?? line.name ?? line.title ?? nested.name ?? nested.title;
-    const p = products.find(x => pid != null && (String(x.id) === String(pid) || String(x.provider_variant_id) === String(pid)))
+    const p = products.find(x => pid != null && (String(x.id) === String(pid) || String(x.product_id) === String(pid) || String(x.provider_variant_id) === String(pid)))
       || products.find(x => name && norm(x.name) === norm(name));
     const quantity = Math.max(1, num(line.quantity ?? line.qty ?? line.amount_units ?? 1));
     const per = p?.commission == null || p.commission === "" ? null : num(p.commission);
@@ -152,6 +152,7 @@ app.post("/api/auth/login", async (req, res) => {
 });
 app.get("/api/auth/session", (_q, r) => { const v=sessions.getStore(); r.json({ connected:Boolean(v?.access), user:v?.user || null }); });
 app.post("/api/auth/logout", (_q, r) => { r.setHeader("Set-Cookie", COOKIE + "=; Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=0"); r.json({ ok: true }); });
+app.use("/api", (q,r,next) => { const open=["/health","/config/status","/auth/login","/auth/session","/auth/logout"].includes(q.path); if(open)return next(); if(!sessions.getStore()?.access)return r.status(401).json({error:"Inicia sesión en Voypati para acceder a la gestión."}); next(); });
 app.use("/api", (q, r, next) => { const open=["/health","/config/status","/auth/login","/auth/session","/auth/logout"].includes(q.path); if(open) return next(); if(!sessions.getStore()?.access) return r.status(401).json({error:"Inicia sesión en Voypati para acceder a la gestión."}); next(); });
 
 app.get("/api/summary", (_q, r) => {
@@ -200,7 +201,7 @@ app.post("/api/sync/market-orders",async(_q,r)=>{
   if(!productsUrl)return r.status(501).json({error:"Falta configurar VOYPATI_PRODUCTS_URL como referencia interna de comisiones."});
   try{
     const [{rows:orders,pages,paginationComplete},rawProducts]=await Promise.all([fetchOrders(ordersUrl),fetchProducts(productsUrl)]);
-    const products=rawProducts.map(p=>({id:p.id,provider_variant_id:p.provider_variant_id,sku:p.sku,name:p.name||p.title||p.product_name||"",commission:p.commission==null||p.commission===""?null:num(p.commission)}));
+    const products=rawProducts.flatMap(p=>{const vs=Array.isArray(p.variants)?p.variants:[];if(vs.length)return vs.map(v=>({id:v.id,product_id:p.id,provider_variant_id:v.id,sku:v.sku||p.sku||"",name:v.name||p.name||p.title||p.product_name||"",commission:(v.commission??p.commission)==null||(v.commission??p.commission)===""?null:num(v.commission??p.commission)}));return [{id:p.id,product_id:p.id,provider_variant_id:p.provider_variant_id,sku:p.sku,name:p.name||p.title||p.product_name||"",commission:p.commission==null||p.commission===""?null:num(p.commission)}];});
     const s=readStore();let added=0,updated=0,pending=0,detailsFetched=0,detailsFailed=0;
     let i=0;const detailed=new Array(orders.length);
     await Promise.all(Array.from({length:Math.min(5,orders.length)},async()=>{while(i<orders.length){const j=i++;try{detailed[j]=await orderDetail(orders[j],ordersUrl);detailsFetched++;}catch{detailed[j]=orders[j];detailsFailed++;}}}));
@@ -221,7 +222,7 @@ app.post("/api/sync/market-orders",async(_q,r)=>{
 });
 app.get("/api/reports/transport",(q,r)=>{
   const start=str(q.query.start),end=str(q.query.end);if(!start||!end)return r.status(400).json({error:"Indica start y end en formato YYYY-MM-DD."});
-  const s=readStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  const s=readStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>{const as=String(a.status||"").toLowerCase().includes("schedul"),bs=String(b.status||"").toLowerCase().includes("schedul");return Number(as)-Number(bs)||String(a.date).localeCompare(String(b.date));});
   const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
 });
 
