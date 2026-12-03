@@ -102,6 +102,11 @@ function proxyUrl(base, target, params = {}) {
   return u.toString();
 }
 const norm = s => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+function isCancelled(item) {
+  const raw = item?.status;
+  const status = typeof raw === "object" ? (raw?.name ?? raw?.value ?? raw?.label ?? "") : raw;
+  return /^(cancelad[oa]s?|cancell?ed|anulad[oa]s?)$/.test(norm(status));
+}
 function calcCommission(order, products) {
   const lines = ["items", "order_items", "products", "details", "lines", "order_details"].map(k => order?.[k]).find(Array.isArray) || [];
   if (!lines.length) return { commission: null, commissionStatus: "Pendiente: detalle de productos no disponible", commissionItems: [] };
@@ -186,12 +191,13 @@ app.use("/api", (q, r, next) => { const open=["/health","/config/status","/auth/
 
 app.get("/api/summary", (_q, r) => {
   const s = accountStore(), transport = [...s.syncedTransport, ...s.manualTransport], market = [...s.syncedMarket, ...s.marketManual];
-  const total = transport.reduce((a, x) => a + num(x.price), 0);
-  r.json({ transportCount: transport.length, transportTotal: total, transportFivePercent: total * .05,
+  const activeTransport = transport.filter(x => !isCancelled(x));
+  const total = activeTransport.reduce((a, x) => a + num(x.price), 0);
+  r.json({ transportCount: activeTransport.length, transportTotal: total, transportFivePercent: total * .05,
     marketCount: market.length, marketCommission: market.reduce((a, x) => a + num(x.commission), 0),
     referralCommission: s.referrals.reduce((a, x) => a + num(x.commission), 0), connected: Boolean(sessions.getStore()?.access) });
 });
-app.get("/api/transport", (_q, r) => { const s = accountStore(); r.json([...s.syncedTransport, ...s.manualTransport].sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
+app.get("/api/transport", (_q, r) => { const s = accountStore(); r.json([...s.syncedTransport, ...s.manualTransport].filter(x => !isCancelled(x)).sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
 app.post("/api/transport/manual", async (q, r) => {
   const { date, type, reference, price, description } = q.body || {};
   if (!date || !type || price === "" || price == null || !Number.isFinite(Number(price)) || Number(price) < 0) return r.status(400).json({ error: "Fecha, tipo y precio válido son obligatorios." });
@@ -298,7 +304,7 @@ app.post("/api/sync/market-orders",async(q,r)=>{
 });
 app.get("/api/reports/transport",(q,r)=>{
   const start=str(q.query.start),end=str(q.query.end);if(!start||!end)return r.status(400).json({error:"Indica start y end en formato YYYY-MM-DD."});
-  const s=accountStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>{const as=String(a.status||"").toLowerCase().includes("schedul"),bs=String(b.status||"").toLowerCase().includes("schedul");return Number(as)-Number(bs)||String(a.date).localeCompare(String(b.date));});
+  const s=accountStore(),rows=[...s.syncedTransport,...s.manualTransport].filter(x=>!isCancelled(x)&&String(x.date).slice(0,10)>=start&&String(x.date).slice(0,10)<=end).sort((a,b)=>{const as=String(a.status||"").toLowerCase().includes("schedul"),bs=String(b.status||"").toLowerCase().includes("schedul");return Number(as)-Number(bs)||String(a.date).localeCompare(String(b.date));});
   const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
 });
 
