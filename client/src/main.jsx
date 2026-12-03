@@ -2,10 +2,10 @@ import React,{useEffect,useMemo,useState} from "react";
 import{createRoot}from"react-dom/client";
 import{LayoutDashboard,ShoppingBag,CarFront,Users,FileText,Wallet,Plus,RefreshCw,Download,Trash2,LogOut,Menu,X,Search,CalendarDays,ArrowUpRight,Package,Truck,CheckCircle2,AlertCircle}from"lucide-react";
 import"./styles.css";
-const API="http://localhost:4000/api";
+const API="/api";
 const fmt=n=>new Intl.NumberFormat("es-ES",{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(n||0));
 const today=()=>new Date().toISOString().slice(0,10);
-async function request(path,options={}){const r=await fetch(API+path,{headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"No se pudo completar la operación");return d}
+async function request(path,options={}){const r=await fetch(API+path,{credentials:"same-origin",headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"No se pudo completar la operación");return d}
 function App(){
  const [section,setSection]=useState("dashboard"),[summary,setSummary]=useState({}),[transport,setTransport]=useState([]),[referrals,setReferrals]=useState([]),[market,setMarket]=useState({orders:[],manual:[]}),[connected,setConnected]=useState(false),[user,setUser]=useState(null),[toast,setToast]=useState(""),[busy,setBusy]=useState(false),[mobile,setMobile]=useState(false),[search,setSearch]=useState("");
  const [login,setLogin]=useState({username:"",password:""});
@@ -15,7 +15,7 @@ function App(){
  const [period,setPeriod]=useState(()=>weekRange(new Date()));
  const [report,setReport]=useState(null);
  function notify(s){setToast(s);setTimeout(()=>setToast(""),3500)}
- async function refresh(){try{const [a,b,c,d]=await Promise.all([request("/summary"),request("/transport"),request("/referrals"),request("/market")]);setSummary(a);setConnected(a.connected);setTransport(b);setReferrals(c);setMarket(d)}catch(e){notify(e.message)}}
+ async function refresh(){try{const session=await request("/auth/session");setConnected(session.connected);setUser(session.user||null);if(!session.connected){setSummary({});setTransport([]);setReferrals([]);setMarket({orders:[],manual:[]});return}const [a,b,c,d]=await Promise.all([request("/summary"),request("/transport"),request("/referrals"),request("/market")]);setSummary(a);setTransport(b);setReferrals(c);setMarket(d)}catch(e){notify(e.message)}}
  useEffect(()=>{refresh()},[]);
  async function loginVoy(e){e.preventDefault();setBusy(true);try{const d=await request("/auth/login",{method:"POST",body:JSON.stringify(login)});setUser(d.user);setConnected(true);setLogin({...login,password:""});notify("Conexión con Voypati establecida");await refresh()}catch(e){notify(e.message)}finally{setBusy(false)}}
  async function sync(path,label){setBusy(true);try{const d=await request(path,{method:"POST"});const detail=path.includes("market-orders")?`${d.received??0} órdenes leídas en ${d.pages??1} página(s), ${d.added??0} nuevas, ${d.updated??0} actualizadas; ${d.pendingCommission??0} con comisión pendiente${d.detailsFailed?`; ${d.detailsFailed} detalles no pudieron consultarse`:""}${d.paginationComplete===false?"; paginación no confirmada":""}`:`${d.added??d.received??0} registros nuevos`;notify(`${label}: ${detail}`);await refresh()}catch(e){notify(e.message)}finally{setBusy(false)}}
