@@ -11,7 +11,7 @@ const empty = { manualTransport: [], referrals: [], marketManual: [], syncedTran
 let cache = null;
 let queue = Promise.resolve();
 
-const normalize = data => Object.fromEntries(Object.entries(empty).map(([key, fallback]) => [key, Array.isArray(data?.[key]) ? data[key] : fallback]));
+const normalize = data => ({ ...Object.fromEntries(Object.entries(empty).map(([key, fallback]) => [key, Array.isArray(data?.[key]) ? data[key] : fallback])), accounts: data?.accounts && typeof data.accounts === "object" && !Array.isArray(data.accounts) ? data.accounts : {} });
 function mergeRows(existing, incoming, key) {
   const rows = [...existing];
   for (const item of incoming) {
@@ -36,7 +36,8 @@ function mergeBootstrap(existing, imported) {
     marketManual: mergeRows(existing.marketManual, imported.marketManual, "id"),
     syncedTransport: mergeRows(existing.syncedTransport, imported.syncedTransport, "externalId"),
     syncedMarket: mergeRows(existing.syncedMarket, imported.syncedMarket, "externalId"),
-    products: mergeRows(existing.products, imported.products, "id")
+    products: mergeRows(existing.products, imported.products, "id"),
+    accounts: existing.accounts || {}
   };
 }
 
