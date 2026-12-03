@@ -12,6 +12,7 @@ import { initializeStore, readStore, writeStore } from "./store.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(here, "../../.env") });
 const app = express();
+app.set("trust proxy", 1);
 const sessions = new AsyncLocalStorage();
 app.use(helmet());
 app.use(cors({ origin(origin, callback) { if (!origin || origin === "http://localhost:5173" || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return callback(null, true); return callback(new Error("Origen no autorizado.")); }, credentials: true }));
@@ -188,23 +189,29 @@ app.post("/api/market/manual-commission",async(q,r)=>{
 });
 app.delete("/api/market/manual-commission/:id",async(q,r)=>{const s=readStore(),n=s.marketManual.length;s.marketManual=s.marketManual.filter(x=>x.id!==q.params.id);await writeStore(s);r.json({deleted:n!==s.marketManual.length});});
 
-app.post("/api/sync/transport",async(_q,r)=>{
+app.post("/api/sync/transport",async(q,r)=>{
   try{
     const base=process.env.VOYPATI_TRANSPORT_URL;
     if(!base)return r.status(501).json({error:"Configura VOYPATI_TRANSPORT_URL."});
-    const first=new URL(base),pageSize=Math.max(1,Number(first.searchParams.get("page_size")||200));
-    let current=base,page=Number(first.searchParams.get("page")||1),pages=0,complete=false;
-    const all=[],seen=new Set();
-    for(;pages<200;pages++){
-      const payload=await voyFetch(current),items=rowsOf(payload);all.push(...items);
-      const next=payload?.next??payload?.pagination?.next??payload?.meta?.next;
-      const count=Number(payload?.count??payload?.pagination?.count??payload?.meta?.count);
-      if(next&&typeof next==="string"&&/^https?:\/\//i.test(next)){if(seen.has(next))break;seen.add(next);current=next;continue;}
-      if(next||(Number.isFinite(count)&&count>all.length)){const u=new URL(base);u.searchParams.set("page",String(++page));current=u.toString();continue;}
-      complete=items.length<pageSize||items.length===0||(Number.isFinite(count)&&all.length>=count);break;
-    }
+    const page=Math.max(1,Number(q.body?.page)||1);
+    const first=new URL(base);
+    // Evita pedir miles de viajes en una sola respuesta; Vercel tiene un límite de ejecución.
+    const pageSize=100;
+    first.searchParams.set("page_size",String(pageSize));
+    first.searchParams.set("page",String(page));
+    const payload=await voyFetch(first.toString()),items=rowsOf(payload);
+    const next=payload?.next??payload?.pagination?.next??payload?.meta?.next;
+    const count=Number(payload?.count??payload?.pagination?.count??payload?.meta?.count);
+    let nextPage=null;
+    if(next){
+      if(typeof next==="string"&&/^https?:\\/\\//i.test(next)){
+        try{const nextUrl=new URL(next);nextPage=Number(nextUrl.searchParams.get("page"))||page+1;}
+        catch{nextPage=page+1;}
+      }else nextPage=page+1;
+    }else if(Number.isFinite(count)&&count>page*pageSize) nextPage=page+1;
+    else if(items.length>=pageSize) nextPage=page+1;
     const store=readStore();let added=0,updated=0;
-    for(const x of all){
+    for(const x of items){
       const externalId=x.id??x.uuid??x.tracking_code??x.tracking_number;if(externalId==null)continue;
       const record={externalId,source:"voypati",date:x.scheduled_date||x.created_at||x.date,reference:x.tracking_code||x.tracking_number||x.order_number||externalId,
         type:x.shipment_type||x.service_type||"Transporte",status:typeof x.status==="object"?(x.status?.name||x.status?.value||"Sin estado"):(x.status||"Sin estado"),
@@ -212,7 +219,8 @@ app.post("/api/sync/transport",async(_q,r)=>{
       const existing=store.syncedTransport.find(v=>String(v.externalId)===String(externalId));
       if(existing){Object.assign(existing,record);updated++;}else{store.syncedTransport.push({id:id(),...record});added++;}
     }
-    await writeStore(store);r.json({received:all.length,pages:pages+1,added,updated,paginationComplete:complete});
+    await writeStore(store);
+    r.json({received:items.length,pages:1,page,added,updated,nextPage,done:nextPage==null});
   }catch(e){fail(r,e,502);}
 });
 app.post("/api/sync/market-orders",async(_q,r)=>{
