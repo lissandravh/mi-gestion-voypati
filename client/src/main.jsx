@@ -58,7 +58,7 @@ function Field({label,wide,children}){return <label className={`field ${wide?"wi
 function Empty({icon:Icon,title,text}){return <div className="empty"><Icon size={28}/><b>{title}</b><p>{text}</p></div>}
 function DataTable({headers,rows}){return <div className="table-wrap"><table><thead><tr>{headers.map((h,i)=><th key={i}>{h}</th>)}</tr></thead><tbody>{rows.length?rows.map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{c}</td>)}</tr>):<tr><td colSpan={headers.length} className="empty-cell">No hay registros para mostrar.</td></tr>}</tbody></table></div>}
 function currentMonthKey(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`}
-function isCompletedMarketOrder(status){const value=String(status||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();return ["completada","completado","completadas","completados","completed","complete"].includes(value)}
+function isCompletedMarketOrder(status){const value=String(status||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();return value==="orden completada"}
 function monthKey(value){return String(value||"").slice(0,7)}
 function monthLabel(value){const [y,m]=String(value).split("-");if(!y||!m)return value;return new Intl.DateTimeFormat("es-ES",{month:"long",year:"numeric"}).format(new Date(Number(y),Number(m)-1,1))}
 function transportGroup(value){const t=String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();if(t.includes("taxi"))return"Taxi";if(t.includes("carga"))return"Cargas";if(t.includes("mudanza"))return"Mudanzas";if(t.includes("express")||t.includes("expres"))return"Express";return"Otros"}
