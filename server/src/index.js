@@ -312,6 +312,16 @@ app.get("/api/reports/transport",(q,r)=>{
   const total=rows.reduce((a,x)=>a+num(x.price),0);r.json({start,end,rows,total,fivePercent:total*.05,currency:"CUP"});
 });
 
+// Northflank: sirve el frontend compilado desde el mismo origen que la API.
+const clientDist = path.resolve(here, "../../client/dist");
+app.use(express.static(clientDist));
+app.get("*", (req, res, next) => {
+  if (req.path.startsWith("/api/")) return next();
+  res.sendFile(path.join(clientDist, "index.html"), error => {
+    if (error) next(error);
+  });
+});
+
 if (process.env.VERCEL !== "1") {
   const port = Number(process.env.PORT || 4000);
   app.listen(port, () => console.log(`API lista en http://localhost:${port}`));
