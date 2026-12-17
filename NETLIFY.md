@@ -22,7 +22,7 @@ Configurar en Netlify, para Production y Deploy Previews según corresponda:
 - `VOYPATI_PRODUCTS_URL=https://api.7casa.com/api/v3/products/?page=1&page_size=400`
 - `VOYPATI_TRANSPORT_URL=https://voypati.com/api/proxy?target=transport_shipments_history&page_size=2000`
 
-No copiar variables de Vercel Blob (`BLOB_STORE_ID`, `BLOB_WEBHOOK_PUBLIC_KEY`, `BLOB_DATA_BOOTSTRAP_GZIP`) ni usar `BLOB_READ_WRITE_TOKEN` en este despliegue.
+No necesitas `BLOB_STORE_ID`, `BLOB_WEBHOOK_PUBLIC_KEY` ni `BLOB_READ_WRITE_TOKEN`. Si `BLOB_DATA_BOOTSTRAP_GZIP` contiene una copia válida de los datos que quieres importar, puedes configurarla temporalmente para el primer arranque: se utiliza solo cuando el almacén Netlify todavía no existe. No la elimines hasta confirmar que los datos aparecen correctamente; después puedes quitarla.
 
 ## Persistencia y concurrencia
 Netlify Blobs persiste el JSON entre despliegues. Las escrituras usan ETag condicional y las peticiones se serializan dentro de cada instancia para detectar conflictos entre instancias, en vez de sobrescribir silenciosamente datos concurrentes. Si una escritura devuelve conflicto, se debe reintentar la operación. Para un uso multiusuario/intensivo, migrar el estado a una base de datos transaccional.
