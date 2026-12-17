@@ -15,7 +15,7 @@ const app = express();
 app.set("trust proxy", 1);
 const sessions = new AsyncLocalStorage();
 app.use(helmet());
-app.use(cors({ origin(origin, callback) { if (!origin || origin === "http://localhost:5173" || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return callback(null, true); return callback(new Error("Origen no autorizado.")); }, credentials: true }));
+app.use(cors({ origin(origin, callback) { if (!origin || origin === "http://localhost:5173" || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin) || /^https:\/\/(?:[a-z0-9-]+--)?[a-z0-9-]+\.netlify\.app$/i.test(origin) || origin === process.env.URL) return callback(null, true); return callback(new Error("Origen no autorizado.")); }, credentials: true }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }));
 
@@ -46,7 +46,19 @@ function cookies(header = "") {
   }));
 }
 const cookieFlags = "Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=43200";
-app.use(async (_req, _res, next) => { try { await initializeStore(); next(); } catch (e) { next(e); } });
+let requestQueue = Promise.resolve();
+app.use(async (_req, res, next) => {
+  const previous = requestQueue;
+  let release;
+  requestQueue = new Promise(resolve => { release = resolve; });
+  await previous;
+  let released = false;
+  const unlock = () => { if (!released) { released = true; release(); } };
+  res.once("finish", unlock);
+  res.once("close", unlock);
+  try { await initializeStore(); next(); }
+  catch (e) { unlock(); next(e); }
+});
 app.use((req, _res, next) => sessions.run(decryptSession(cookies(req.headers.cookie)[COOKIE]), next));
 
 const id = () => crypto.randomUUID();
@@ -327,7 +339,7 @@ app.get("*", (req, res, next) => {
   });
 });
 
-if (process.env.VERCEL !== "1") {
+if (process.env.NETLIFY !== "true" && process.env.VERCEL !== "1") {
   const port = Number(process.env.PORT || 4000);
   app.listen(port, () => console.log(`API lista en http://localhost:${port}`));
 }
