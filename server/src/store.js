@@ -3,12 +3,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { get, put } from "@vercel/blob";
+import { getStore } from "@netlify/blobs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../data");
 const file = path.join(root, "gestion.json");
 const blobPath = process.env.BLOB_DATA_PATH || "private/mi-gestion-voypati/gestion.json";
 const empty = { manualTransport: [], referrals: [], marketManual: [], syncedTransport: [], syncedMarket: [], products: [] };
 let cache = null;
+let blobEtag = null;
 let queue = Promise.resolve();
 
 const normalize = data => ({ ...Object.fromEntries(Object.entries(empty).map(([key, fallback]) => [key, Array.isArray(data?.[key]) ? data[key] : fallback])), accounts: data?.accounts && typeof data.accounts === "object" && !Array.isArray(data.accounts) ? data.accounts : {} });
@@ -42,6 +44,20 @@ function mergeBootstrap(existing, imported) {
 }
 
 export async function initializeStore() {
+  // Netlify Functions are efímeras: recargar el estado persistente en cada petición.
+  if (process.env.NETLIFY === "true") {
+    const store = getStore({ name: "mi-gestion-voypati-data", consistency: "strong" });
+    const result = await store.getWithMetadata("gestion", { type: "json", consistency: "strong" });
+    if (result?.data) {
+      cache = normalize(result.data);
+      blobEtag = result.etag;
+    } else {
+      cache = mergeBootstrap(normalize({}), localBootstrap());
+      blobEtag = null;
+      await persist(cache);
+    }
+    return cache;
+  }
   if (cache) return cache;
   if (process.env.BLOB_READ_WRITE_TOKEN) {
     const blob = await get(blobPath, { access: "private", useCache: false });
@@ -66,6 +82,17 @@ export function readStore() {
 }
 
 async function persist(data) {
+  if (process.env.NETLIFY === "true") {
+    const store = getStore({ name: "mi-gestion-voypati-data", consistency: "strong" });
+    if (blobEtag) {
+      const result = await store.setJSON("gestion", data, { onlyIfMatch: blobEtag });
+      blobEtag = result.etag;
+    } else {
+      const result = await store.setJSON("gestion", data, { onlyIfNew: true });
+      blobEtag = result.etag;
+    }
+    return;
+  }
   if (process.env.BLOB_READ_WRITE_TOKEN) {
     await put(blobPath, JSON.stringify(data), {
       access: "private", addRandomSuffix: false, allowOverwrite: true,
