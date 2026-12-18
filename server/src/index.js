@@ -7,7 +7,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { initializeStore, readStore, writeStore } from "./store.js";
+import { initializeStore, readStore, writeStore, refreshManualTransport } from "./store.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(here, "../../.env") });
@@ -48,6 +48,13 @@ function cookies(header = "") {
 const cookieFlags = "Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=43200";
 app.use(async (_req, _res, next) => { try { await initializeStore(); next(); } catch (e) { next(e); } });
 app.use((req, _res, next) => sessions.run(decryptSession(cookies(req.headers.cookie)[COOKIE]), next));
+app.use(async (_req, res, next) => {
+  try {
+    const username = sessions.getStore()?.user?.username;
+    if (username && process.env.GITHUB_GIST_ID && process.env.GITHUB_TOKEN) await refreshManualTransport(username);
+    next();
+  } catch (error) { res.status(503).json({ error: error.message }); }
+});
 
 const id = () => crypto.randomUUID();
 const str = v => String(v ?? "").trim();
