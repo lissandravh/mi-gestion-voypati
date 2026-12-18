@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../data");
 const file = path.join(root, "gestion.json");
 const gistFile = "manual-transport.json";
+const accountKey = value => String(value || "").trim().toLowerCase().replace(/^\\+?53(?=\\d{8}$)/, "");
 const empty = { manualTransport: [], referrals: [], marketManual: [], syncedTransport: [], syncedMarket: [], products: [] };
 let cache = null;
 let queue = Promise.resolve();
@@ -17,7 +18,7 @@ const normalize = data => ({
 const normalizeManualFile = data => {
   const accounts = data?.accounts && typeof data.accounts === "object" && !Array.isArray(data.accounts) ? data.accounts : {};
   return Object.fromEntries(Object.entries(accounts).map(([username, value]) => [
-    username.toLowerCase(),
+    accountKey(username),
     { manualTransport: Array.isArray(value?.manualTransport) ? value.manualTransport : [] }
   ]));
 };
@@ -51,7 +52,7 @@ async function readGistManual() {
 async function persistGistManual(data) {
   const accounts = {};
   for (const [username, account] of Object.entries(data.accounts || {})) {
-    accounts[username.toLowerCase()] = { manualTransport: Array.isArray(account?.manualTransport) ? account.manualTransport : [] };
+    accounts[accountKey(username)] = { manualTransport: Array.isArray(account?.manualTransport) ? account.manualTransport : [] };
   }
   const content = JSON.stringify({ version: 1, accounts }, null, 2);
   await gistRequest("PATCH", { files: { [gistFile]: { content } } });
@@ -84,7 +85,7 @@ export function readStore() {
 export async function refreshManualTransport(username) {
   if (!useGist() || !username) return;
   const accounts = await readGistManual();
-  const key = String(username).toLowerCase();
+  const key = accountKey(username);
   const account = readStore().accounts[key] ||= { ...empty };
   account.manualTransport = accounts[key]?.manualTransport || [];
 }
