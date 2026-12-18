@@ -65,7 +65,7 @@ const num = v => Number.isFinite(Number(v)) ? Number(v) : 0;
 function currentAccountKey() {
   const username = str(sessions.getStore()?.user?.username);
   if (!username) throw new Error("La sesión de Voypati no devolvió el nombre de usuario.");
-  return username.toLowerCase();
+  return username.trim().toLowerCase().replace(/^\+?53(?=\d{8}$)/, "");
 }
 function accountStore() {
   const root = readStore();
