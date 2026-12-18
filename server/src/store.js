@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../data");
 const file = path.join(root, "gestion.json");
 const gistFile = "manual-transport.json";
-const accountKey = value => String(value || "").trim().toLowerCase().replace(/^\\+?53(?=\\d{8}$)/, "");
+const accountKey = value => String(value || "").trim().toLowerCase().replace(/^\+?53(?=\d{8}$)/, "");
 const empty = { manualTransport: [], referrals: [], marketManual: [], syncedTransport: [], syncedMarket: [], products: [] };
 let cache = null;
 let queue = Promise.resolve();
