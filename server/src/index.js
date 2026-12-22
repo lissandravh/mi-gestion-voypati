@@ -48,12 +48,13 @@ function cookies(header = "") {
 const cookieFlags = "Path=/; HttpOnly; " + (process.env.NODE_ENV === "production" ? "Secure; " : "") + "SameSite=Lax; Max-Age=43200";
 app.use(async (_req, _res, next) => { try { await initializeStore(); next(); } catch (e) { next(e); } });
 app.use((req, _res, next) => sessions.run(decryptSession(cookies(req.headers.cookie)[COOKIE]), next));
-app.use(async (_req, res, next) => {
-  try {
-    const username = sessions.getStore()?.user?.username;
-    if (username && process.env.GITHUB_GIST_ID && process.env.GITHUB_TOKEN) await refreshManualTransport(username);
-    next();
-  } catch (error) { res.status(503).json({ error: error.message }); }
+app.use(async (_req, _res, next) => {
+  const username = sessions.getStore()?.user?.username;
+  if (username && process.env.GITHUB_GIST_ID && process.env.GITHUB_TOKEN) {
+    try { await refreshManualTransport(username); }
+    catch (error) { console.warn("No se pudo refrescar Gist; se continúa con la caché local:", error.message); }
+  }
+  next();
 });
 
 const id = () => crypto.randomUUID();
