@@ -9,6 +9,9 @@ const accountKey = value => String(value || "").trim().toLowerCase().replace(/^\
 const empty = { manualTransport: [], referrals: [], marketManual: [], syncedTransport: [], syncedMarket: [], products: [] };
 let cache = null;
 let queue = Promise.resolve();
+const manualRefreshState = new Map();
+const MANUAL_REFRESH_TTL_MS = 60_000;
+const MANUAL_REFRESH_ERROR_COOLDOWN_MS = 5 * 60_000;
 
 const useGist = () => Boolean(process.env.GITHUB_GIST_ID && process.env.GITHUB_TOKEN);
 const normalize = data => ({
@@ -84,10 +87,29 @@ export function readStore() {
 
 export async function refreshManualTransport(username) {
   if (!useGist() || !username) return;
-  const accounts = await readGistManual();
   const key = accountKey(username);
-  const account = readStore().accounts[key] ||= { ...empty };
-  account.manualTransport = accounts[key]?.manualTransport || [];
+  const now = Date.now();
+  const state = manualRefreshState.get(key);
+  if (state?.inFlight) return state.inFlight;
+  if (state && now < state.nextAttemptAt) return;
+
+  const entry = { nextAttemptAt: now + MANUAL_REFRESH_TTL_MS, inFlight: null };
+  entry.inFlight = (async () => {
+    try {
+      const accounts = await readGistManual();
+      const account = readStore().accounts[key] ||= { ...empty };
+      account.manualTransport = accounts[key]?.manualTransport || [];
+      entry.nextAttemptAt = Date.now() + MANUAL_REFRESH_TTL_MS;
+    } catch (error) {
+      // Keep serving the last in-memory copy and avoid hammering GitHub during a rate limit.
+      entry.nextAttemptAt = Date.now() + MANUAL_REFRESH_ERROR_COOLDOWN_MS;
+      console.warn("No se pudo actualizar transportes manuales desde Gist; se conserva la caché:", error.message);
+    } finally {
+      entry.inFlight = null;
+    }
+  })();
+  manualRefreshState.set(key, entry);
+  return entry.inFlight;
 }
 
 async function persist(data) {
