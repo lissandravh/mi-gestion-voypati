@@ -35,10 +35,19 @@ async function gistRequest(method, body) {
       "x-github-api-version": "2022-11-28",
       ...(body ? { "content-type": "application/json" } : {})
     },
-    ...(body ? { body: JSON.stringify(body) } : {})
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(15_000)
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(`GitHub Gist respondió ${response.status}: ${payload.message || "No se pudo acceder al archivo JSON."}`);
+  if (!response.ok) {
+    const reset = Number(response.headers.get("x-ratelimit-reset"));
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const retryAt = reset > 0 ? new Date(reset * 1000) : retryAfter > 0 ? new Date(Date.now() + retryAfter * 1000) : null;
+    const waitMessage = retryAt ? ` GitHub permite reintentar después de ${retryAt.toLocaleString("es-ES")}.` : "";
+    const error = new Error(`GitHub Gist respondió ${response.status}: ${payload.message || "No se pudo acceder al archivo JSON."}${waitMessage}`);
+    error.status = response.status === 403 || response.status === 429 ? 503 : 502;
+    throw error;
+  }
   return payload;
 }
 
@@ -126,6 +135,8 @@ async function persist(data) {
 export function writeStore(data) {
   cache = normalize(data);
   const snapshot = JSON.stringify(cache);
-  queue = queue.then(() => persist(JSON.parse(snapshot)));
+  // Una escritura fallida no debe dejar la cola rechazada para siempre.
+  // La siguiente operación podrá intentarlo de nuevo cuando GitHub libere el límite.
+  queue = queue.catch(() => {}).then(() => persist(JSON.parse(snapshot)));
   return queue;
 }
