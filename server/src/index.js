@@ -87,7 +87,7 @@ async function persistAccount(account) {
   root.accounts[currentAccountKey()] = account;
   await writeStore(root);
 }
-const fail = (res, e, status = 500) => res.status(status).json({ error: e?.message || String(e) });
+const fail = (res, e, status = 500) => res.status(e?.status || status).json({ error: e?.message || String(e) });
 
 async function voyFetch(url) {
   const session = sessions.getStore();
@@ -207,10 +207,14 @@ app.get("/api/summary", (_q, r) => {
 });
 app.get("/api/transport", (_q, r) => { const s = accountStore(); r.json([...s.syncedTransport, ...s.manualTransport].filter(x => !isCancelled(x)).sort((a,b) => String(b.date).localeCompare(String(a.date)))); });
 app.post("/api/transport/manual", async (q, r) => {
-  const { date, type, reference, price, description } = q.body || {};
-  if (!date || !type || price === "" || price == null || !Number.isFinite(Number(price)) || Number(price) < 0) return r.status(400).json({ error: "Fecha, tipo y precio válido son obligatorios." });
-  const s = accountStore(), item = { id: id(), source: "manual", date, type: str(type), reference: str(reference), price: num(price), description: str(description), createdAt: new Date().toISOString() };
-  s.manualTransport.push(item); await persistAccount(s); r.status(201).json(item);
+  try {
+    const { date, type, reference, price, description } = q.body || {};
+    if (!date || !type || price === "" || price == null || !Number.isFinite(Number(price)) || Number(price) < 0) return r.status(400).json({ error: "Fecha, tipo y precio válido son obligatorios." });
+    const s = accountStore(), item = { id: id(), source: "manual", date, type: str(type), reference: str(reference), price: num(price), description: str(description), createdAt: new Date().toISOString() };
+    s.manualTransport.push(item);
+    await persistAccount(s);
+    r.status(201).json(item);
+  } catch (e) { fail(r, e, 502); }
 });
 app.delete("/api/transport/manual/:id", async (q, r) => { const s=accountStore(), n=s.manualTransport.length; s.manualTransport=s.manualTransport.filter(x=>x.id!==q.params.id); await persistAccount(s); r.json({deleted:n!==s.manualTransport.length}); });
 app.get("/api/referrals", (_q, r) => { const items = accountStore().referrals.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))); r.json(items); });
